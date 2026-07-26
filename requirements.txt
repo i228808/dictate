@@ -1,0 +1,7 @@
+sounddevice
+numpy
+scipy
+onnxruntime
+faster-whisper
+python-dotenv
+groq
