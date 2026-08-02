@@ -14,7 +14,7 @@ Wisprflow is a local-first, GPU-accelerated dictation engine that listens to you
 - **🧹 Deterministic cleanup** — Regex-based filler/stutter removal that **never** changes your vocabulary, meaning, or tone. Strips "um", "you know", "like", repeated words, discourse markers — then capitalizes and punctuates. No LLM hallucination risk.
 - **🫧 Floating HUD pill** — A sleek glassmorphism overlay at the top of your screen showing live state (Listening → Recording → Transcribing → Done) with dynamic text expansion.
 - **🔒 Fully local** — All transcription runs on your GPU. No audio ever leaves your machine. The only network call is the initial model download.
-- **🖥️ Wayland-native** — Built for `wl-clipboard` + `wtype`. Pasting uses Ctrl+V with Shift+Insert fallback.
+- **🖥️ Cross-compositor** — Works on KDE Plasma, Sway, Hyprland, Niri, and any Wayland compositor. Multi-strategy text injection (ydotool → wtype → xdotool) with automatic fallback.
 
 ---
 
@@ -27,7 +27,7 @@ Wisprflow is a local-first, GPU-accelerated dictation engine that listens to you
 | Audio I/O | [sounddevice](https://python-sounddevice.readthedocs.io/) | Microphone capture via PortAudio |
 | Inference runtime | [ONNX Runtime](https://onnxruntime.ai/) | Silero VAD model execution |
 | GUI | [PyQt6](https://www.riverbankcomputing.com/software/pyqt/) | Frameless translucent HUD overlay |
-| Text injection | `wl-copy` + `wtype` | Wayland clipboard + keystroke simulation |
+| Text injection | `ydotool` + `wtype` + `xdotool` | Multi-strategy keystroke injection with auto-fallback |
 | Arrays | NumPy, SciPy | Audio buffer manipulation and resampling |
 
 ---
@@ -51,7 +51,7 @@ Wisprflow is a local-first, GPU-accelerated dictation engine that listens to you
 🧹 Deterministic Cleanup ─── filler removal, stutter fix, capitalize, punctuate
    │
    ▼
-📋 wl-copy → ⌨️ wtype (Ctrl+V / Shift+Insert)
+📋 wl-copy → ⌨️ ydotool / wtype / xdotool (Ctrl+V with auto-fallback)
    │
    ▼
 ✨ Text appears in your focused window
@@ -64,7 +64,13 @@ Wisprflow is a local-first, GPU-accelerated dictation engine that listens to you
 ### System packages (Arch / CachyOS)
 
 ```bash
-sudo pacman -S python python-pip python-pyqt6 wl-clipboard wtype
+sudo pacman -S python python-pip python-pyqt6 wl-clipboard wtype ydotool
+```
+
+After installing `ydotool`, enable the user service so it starts on login:
+
+```bash
+systemctl --user enable --now ydotool.service
 ```
 
 ### NVIDIA GPU (recommended)

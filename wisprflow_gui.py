@@ -96,6 +96,45 @@ class OnnxSileroVAD:
         self.context = x_frame[:, -64:]
         return out[0][0]
 
+def find_working_mic():
+    """Find a microphone device that actually captures audio signal.
+
+    On KDE Plasma (and some other setups), PipeWire's 'default' device
+    returns silence.  We test every input device for ~0.5 s and pick the
+    one with the strongest peak signal.  Falls back to the OS default if
+    no device produces a signal.
+    """
+    candidates = []
+    for idx, dev in enumerate(sd.query_devices()):
+        if dev['max_input_channels'] == 0:
+            continue
+        try:
+            rate = int(dev['default_samplerate'])
+            rate = max(16000, min(48000, rate))  # clamp to useful range
+            rec = sd.rec(int(0.5 * rate), samplerate=rate,
+                         channels=1, device=idx, dtype='float32')
+            sd.wait()
+            peak = float(np.max(np.abs(rec)))
+            name = dev['name']
+            candidates.append((peak, idx, name, rate))
+        except Exception:
+            continue
+
+    candidates.sort(key=lambda x: x[0], reverse=True)
+
+    if not candidates:
+        print("⚠️  No input devices found, using system default.")
+        return None
+
+    peak, idx, name, rate = candidates[0]
+    if peak < 0.001:
+        print(f"⚠️  No signal on any mic (best peak={peak:.6f}). Using device [{idx}] {name} anyway.")
+    else:
+        print(f"🎤 Auto-selected mic [{idx}] {name} (peak={peak:.4f}, {rate} Hz)")
+
+    return idx
+
+
 def clean_transcript(text):
     """Deterministic transcript cleanup — filler removal, stutter fix, formatting.
 
@@ -424,28 +463,58 @@ def run_pipeline(bridge):
     bridge.hide_signal.emit()
     time_module.sleep(0.4)
 
-    # Copy to clipboard (always succeeds — reliable fallback)
+    # ── Multi-strategy text injection ──────────────────────────────────
+    # Copy to clipboard (always succeeds as fallback)
+    clipboard_ok = False
     try:
         subprocess.run(['wl-copy', '-p'], input=final_text.encode('utf-8'), check=False)
         subprocess.run(['wl-copy'], input=final_text.encode('utf-8'), check=True)
+        clipboard_ok = True
     except Exception as e:
         print(f"❌ Clipboard copy error: {e}")
 
-    # Try to paste into the now-refocused target window
     time_module.sleep(0.1)
     pasted = False
+
+    # Strategy 1: ydotool (Linux uinput — KDE, GNOME, wlroots, X11)
     try:
-        res = subprocess.run(['wtype', '-M', 'ctrl', '-k', 'v', '-m', 'ctrl'], check=False)
-        if res.returncode != 0:
-            res2 = subprocess.run(['wtype', '-M', 'shift', '-k', 'Insert', '-m', 'shift'], check=False)
-            pasted = (res2.returncode == 0)
-        else:
+        res = subprocess.run(
+            ['ydotool', 'key', '29:1', '47:1', '47:0', '29:0'],
+            check=False, capture_output=True
+        )
+        if res.returncode == 0:
             pasted = True
-    except Exception as e:
-        print(f"❌ Text injection error: {e}")
+            print("✅ Injected via ydotool")
+    except FileNotFoundError:
+        pass
+    except Exception:
+        pass
+
+    # Strategy 2: wtype (wlroots compositors)
+    if not pasted:
+        try:
+            res = subprocess.run(['wtype', '-M', 'ctrl', '-k', 'v', '-m', 'ctrl'], check=False)
+            if res.returncode == 0:
+                pasted = True
+                print("✅ Injected via wtype")
+        except FileNotFoundError:
+            pass
+        except Exception:
+            pass
+
+    # Strategy 3: xdotool (XWayland / X11 fallback)
+    if not pasted:
+        try:
+            res = subprocess.run(['xdotool', 'key', 'ctrl+v'], check=False)
+            if res.returncode == 0:
+                pasted = True
+                print("✅ Injected via xdotool")
+        except FileNotFoundError:
+            pass
+        except Exception:
+            pass
 
     if not pasted:
-        # Paste failed or no text field focused — clipboard fallback
         bridge.update_signal.emit("📋 Copied to clipboard — Ctrl+V to paste", "#fbbf24", "#fbbf24", "")
         time_module.sleep(2.0)
 
@@ -476,7 +545,12 @@ def run_demo_pipeline(bridge):
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--device" and len(sys.argv) > 2:
         device_id = int(sys.argv[2])
+        print(f"🎤 Using explicitly selected microphone device ID: {device_id}")
         sd.default.device = device_id
+    else:
+        device_id = find_working_mic()
+        if device_id is not None:
+            sd.default.device = device_id
         
     app = QApplication(sys.argv)
     bridge = HUDBridge()

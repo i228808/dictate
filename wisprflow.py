@@ -1,3 +1,5 @@
+import utils.transport
+import utils.session
 import os
 import sys
 import re
@@ -253,28 +255,133 @@ def transcribe_and_format(audio_path):
 
     return clean_transcript(raw_transcript)
 
+def find_working_mic():
+    """Find a microphone device that actually captures audio signal.
+
+    On KDE Plasma (and some other setups), PipeWire's 'default' device
+    returns silence.  We test every input device for ~0.5 s and pick the
+    one with the strongest peak signal.  Falls back to the OS default if
+    no device produces a signal.
+    """
+    import numpy as np
+
+    candidates = []
+    for idx, dev in enumerate(sd.query_devices()):
+        if dev['max_input_channels'] == 0:
+            continue
+        try:
+            rate = int(dev['default_samplerate'])
+            rate = max(16000, min(48000, rate))  # clamp to useful range
+            rec = sd.rec(int(0.5 * rate), samplerate=rate,
+                         channels=1, device=idx, dtype='float32')
+            sd.wait()
+            peak = float(np.max(np.abs(rec)))
+            name = dev['name']
+            candidates.append((peak, idx, name, rate))
+        except Exception:
+            continue
+
+    candidates.sort(key=lambda x: x[0], reverse=True)
+
+    if not candidates:
+        print("⚠️  No input devices found, using system default.")
+        return None
+
+    peak, idx, name, rate = candidates[0]
+    if peak < 0.001:
+        print(f"⚠️  No signal on any mic (best peak={peak:.6f}). Using device [{idx}] {name} anyway.")
+    else:
+        print(f"🎤 Auto-selected mic [{idx}] {name} (peak={peak:.4f}, {rate} Hz)")
+
+    return idx
+
+
 def inject_text(text):
+    """Inject text into the focused window using the best available method.
+
+    Tries multiple strategies in order:
+      1. ydotool (Linux uinput — works on KDE, GNOME, wlroots, X11)
+      2. wtype    (wlroots compositors — Sway, Hyprland, Niri, River)
+      3. xdotool  (XWayland / X11 fallback)
+      4. Clipboard only (manual paste)
+    """
     if not text:
         print("⚠️ No text to inject.")
         return
-        
+
     print(f"⌨️ Injecting text: {text}")
+
+    # Copy to clipboard — always succeeds if wl-clipboard is installed
+    clipboard_ok = False
     try:
-        # Copy to clipboard via wl-copy
+        subprocess.run(['wl-copy', '-p'], input=text.encode('utf-8'), check=False)
         subprocess.run(['wl-copy'], input=text.encode('utf-8'), check=True)
-        time_module.sleep(0.1)
-        
-        # Shift+Insert works in BOTH Linux Terminals and GUI apps (VS Code, Chrome, etc.)
-        # wtype -M shift -k Insert -m shift
-        subprocess.run(['wtype', '-M', 'shift', '-k', 'Insert', '-m', 'shift'], check=True)
-    except subprocess.CalledProcessError as e:
-        print(f"❌ Failed to inject text: {e}")
+        clipboard_ok = True
+    except Exception as e:
+        print(f"⚠️  Clipboard copy warning: {e}")
+
+    time_module.sleep(0.1)
+
+    # ── Strategy 1: ydotool (Linux kernel uinput, compositor-agnostic) ──
+    try:
+        res = subprocess.run(
+            ['ydotool', 'key', '29:1', '47:1', '47:0', '29:0'],
+            check=False, capture_output=True, text=True
+        )
+        if res.returncode == 0:
+            print("✅ Injected via ydotool (Ctrl+V)")
+            return
+    except FileNotFoundError:
+        pass  # ydotool not installed
+    except Exception:
+        pass
+
+    # ── Strategy 2: wtype (wlroots virtual-keyboard protocol) ──
+    try:
+        res = subprocess.run(
+            ['wtype', '-M', 'ctrl', '-k', 'v', '-m', 'ctrl'],
+            check=False, capture_output=True, text=True
+        )
+        if res.returncode == 0:
+            print("✅ Injected via wtype (Ctrl+V)")
+            return
+        else:
+            # wtype may be installed but compositor doesn't support the protocol
+            print(f"   wtype skipped: {res.stderr.strip()}")
+    except FileNotFoundError:
+        pass
+    except Exception:
+        pass
+
+    # ── Strategy 3: xdotool (XWayland / X11 apps) ──
+    try:
+        res = subprocess.run(
+            ['xdotool', 'key', 'ctrl+v'],
+            check=False, capture_output=True, text=True
+        )
+        if res.returncode == 0:
+            print("✅ Injected via xdotool (Ctrl+V)")
+            return
+    except FileNotFoundError:
+        pass
+    except Exception:
+        pass
+
+    # ── All paste methods failed ──
+    if clipboard_ok:
+        print("📋 Text copied to clipboard — paste manually with Ctrl+V")
+    else:
+        print("❌ Failed to inject text.")
 
 if __name__ == "__main__":
     device_id = None
     if len(sys.argv) > 1 and sys.argv[1] == "--device" and len(sys.argv) > 2:
         device_id = int(sys.argv[2])
         print(f"🎤 Using explicitly selected microphone device ID: {device_id}")
+    else:
+        device_id = find_working_mic()
+
+    if device_id is not None:
         sd.default.device = device_id
         
     vad = VADAudio()

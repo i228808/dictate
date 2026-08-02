@@ -9,7 +9,6 @@ build/
 venv/
 
 # Environment variables
-.env
 
 # Model files (large binaries downloaded at runtime)
 models/
@@ -18,7 +17,6 @@ models/
 tmp/
 
 # IDE
-.vscode/
 .idea/
 *.swp
 *.swo
@@ -30,3 +28,5 @@ Thumbs.db
 
 # Claude
 .claude/settings.local.json
+config.bat
+node_modules
